@@ -1,3 +1,4 @@
+// Modified for CamDeck: camera settings (see CameraControls).
 package com.genymobile.scrcpy.video;
 
 import com.genymobile.scrcpy.AndroidVersions;
@@ -25,6 +26,7 @@ import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CaptureFailure;
 import android.hardware.camera2.CaptureRequest;
+import android.hardware.camera2.TotalCaptureResult;
 import android.hardware.camera2.params.OutputConfiguration;
 import android.hardware.camera2.params.SessionConfiguration;
 import android.hardware.camera2.params.StreamConfigurationMap;
@@ -89,6 +91,10 @@ public class CameraCapture extends SurfaceCapture {
     private boolean started;
     private CaptureRequest.Builder requestBuilder;
     private CameraCaptureSession currentSession;
+    private Surface target;
+    private CameraCharacteristics activeCharacteristics;
+
+    private final CameraControls controls = new CameraControls();
 
     public CameraCapture(Options options) {
         this.explicitCameraId = options.getCameraId();
@@ -314,27 +320,15 @@ public class CameraCapture extends SurfaceCapture {
                 CameraManager cameraManager = ServiceManager.getCameraManager();
                 try {
                     CameraCharacteristics characteristics = cameraManager.getCameraCharacteristics(cameraId);
+                    activeCharacteristics = characteristics;
                     zoomRange = characteristics.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
                 } catch (CameraAccessException e) {
                     Ln.w("Could not get camera characteristics");
                 }
 
                 try {
-                    requestBuilder = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
-                    requestBuilder.addTarget(captureSurface);
-
-                    if (fps > 0) {
-                        requestBuilder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, new Range<>(fps, fps));
-                    }
-                    if (initialTorch) {
-                        Ln.i("Turn camera torch on");
-                        requestBuilder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH);
-                    }
-                    if (zoom != 1) {
-                        zoom = clampZoom(zoom);
-                        Ln.i("Set camera zoom: " + zoom);
-                        requestBuilder.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoom);
-                    }
+                    target = captureSurface;
+                    requestBuilder = newRequest();
 
                     CaptureRequest request = requestBuilder.build();
                     setRepeatingRequest(session, request);
@@ -478,6 +472,11 @@ public class CameraCapture extends SurfaceCapture {
             }
 
             @Override
+            public void onCaptureCompleted(CameraCaptureSession session, CaptureRequest request, TotalCaptureResult result) {
+                controls.observe(result);
+            }
+
+            @Override
             public void onCaptureFailed(CameraCaptureSession session, CaptureRequest request, CaptureFailure failure) {
                 Ln.w("Camera capture failed: frame " + failure.getFrameNumber());
             }
@@ -503,6 +502,50 @@ public class CameraCapture extends SurfaceCapture {
 
     private synchronized Handler getCameraHandler() {
         return cameraHandler;
+    }
+
+    // Rebuilt from the template every time, so that a setting which is unset goes back to the camera's default
+    private CaptureRequest.Builder newRequest() throws CameraAccessException {
+        CaptureRequest.Builder request = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
+        request.addTarget(target);
+        if (fps > 0) {
+            request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, new Range<>(fps, fps));
+        }
+        if (initialTorch) {
+            request.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH);
+        }
+        if (zoom != 1) {
+            zoom = clampZoom(zoom);
+            request.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoom);
+        }
+        controls.apply(request, activeCharacteristics, captureSize, fps, highSpeed);
+        return request;
+    }
+
+    public void setSetting(int id, long value) {
+        controls.set(id, value);
+        Handler handler = getCameraHandler(); // synchronized
+        if (handler == null) {
+            return; // applied when the camera session starts
+        }
+        handler.post(() -> {
+            assertCameraThread();
+            if (currentSession == null) {
+                return;
+            }
+            try {
+                requestBuilder = newRequest();
+                setRepeatingRequest(currentSession, requestBuilder.build());
+                if (id == CameraControls.FOCUS_POINT && value != CameraControls.UNSET && !highSpeed) {
+                    // A single request starts one focus scan; the repeating request must stay idle
+                    requestBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START);
+                    currentSession.capture(requestBuilder.build(), null, handler);
+                    requestBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
+                }
+            } catch (CameraAccessException | IllegalArgumentException | IllegalStateException e) {
+                Ln.e("Could not apply camera setting " + id, e);
+            }
+        });
     }
 
     public void setTorchEnabled(boolean enabled) {

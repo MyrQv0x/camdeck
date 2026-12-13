@@ -1,3 +1,4 @@
+// Modified for CamDeck: camera settings (see CameraControls).
 package com.genymobile.scrcpy.control;
 
 import com.genymobile.scrcpy.model.Position;
@@ -64,6 +65,8 @@ public class ControlMessageReader {
                 return parseResizeDisplay();
             case ControlMessage.TYPE_SCAN_FILE:
                 return parseScanFile();
+            case ControlMessage.TYPE_CAMERA_SET_SETTING:
+                return ControlMessage.createCameraSetSetting(dis.readUnsignedByte(), dis.readLong());
             default:
                 throw new ControlProtocolException("Unknown event type: " + type);
         }

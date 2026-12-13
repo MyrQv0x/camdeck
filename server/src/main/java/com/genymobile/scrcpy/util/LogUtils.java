@@ -1,3 +1,4 @@
+// Modified for CamDeck: camera settings (see CameraControls).
 package com.genymobile.scrcpy.util;
 
 import com.genymobile.scrcpy.AndroidVersions;
@@ -9,6 +10,7 @@ import com.genymobile.scrcpy.model.DeviceApp;
 import com.genymobile.scrcpy.model.Size;
 import com.genymobile.scrcpy.video.VideoCodec;
 import com.genymobile.scrcpy.wrappers.DisplayManager;
+import com.genymobile.scrcpy.video.CameraControls;
 import com.genymobile.scrcpy.wrappers.ServiceManager;
 
 import android.annotation.SuppressLint;
@@ -247,6 +249,8 @@ public final class LogUtils {
                                 builder.append(" (fps=").append(uniqueHighFps).append(')');
                             }
                         }
+
+                        builder.append("\n      caps=").append(CameraControls.describe(characteristics));
                     }
                 }
             }

@@ -34,12 +34,14 @@ class Session(QObject):
     live = Signal()
     failed = Signal(str)
     frame = Signal(bytes)  # one raw RGB preview frame
+    warning = Signal(str)  # the server reported a problem but keeps running
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.server = self.video = self.control = self.ffmpeg = None
         self.phone = self.port = None
         self.pipeline = []
+        self.log = self.partial = ""  # server output: its tail, and an unfinished line
         self.frames = 0  # video frames handed to ffmpeg, for the frame rate readout
 
     @property
@@ -50,7 +52,7 @@ class Session(QObject):
         self.stop()
         self.phone, self.pipeline = phone, pipeline
         self.packets, self.gate = protocol.Packets(), protocol.Gate()
-        self.log, self.attempts, self.handshaken, self.announced = "", 0, False, False
+        self.log, self.partial, self.attempts, self.handshaken, self.announced = "", "", 0, False, False
         # A random id keeps this session apart from a scrcpy window running at the same time.
         scid = secrets.randbelow(0x7FFFFFFE) + 1
         adb.run("-s", phone, "push", jar, server.DEVICE_JAR)
@@ -104,6 +106,10 @@ class Session(QObject):
         if child is self.server:
             text = bytes(child.readAllStandardOutput()).decode(errors="replace")
             self.log = (self.log + text)[-2000:]
+            *lines, self.partial = (self.partial + text).split("\n")
+            for line in lines:
+                if line.startswith(("[server] ERROR:", "[server] WARN:")):
+                    self.warning.emit(line)
 
     def _connect(self):
         socket = self.video = QTcpSocket(self)

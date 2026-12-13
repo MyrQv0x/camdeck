@@ -7,7 +7,12 @@ from camdeck.pipeline import OUTPUTS, ROTATIONS
 
 DEFAULTS = {"phone": "", "camera": "0", "mode": "1920x1080@30", "zoom": 1.0, "torch": False,
             "flip_h": False, "flip_v": False, "rotation": 0, "output": "1920x1080", "device": "",
-            "preview": True}
+            "preview": True,
+            # Manual controls. -1 means "leave it to the camera"; awb: -2 camera, -1 manual gains.
+            "focus": "auto", "focus_distance": 0.0, "manual_exposure": False, "shutter": 20_000_000,
+            "iso": 400, "ev": 0, "ae_lock": False, "awb": -2, "awb_lock": False, "red_gain": 2.0,
+            "blue_gain": 1.7, "antibanding": -1, "ois": -1, "stabilization": -1, "noise_reduction": -1,
+            "edge": -1}
 
 
 def default_path():
@@ -33,6 +38,9 @@ def load(path):
             settings[key] = value
     if settings["rotation"] not in ROTATIONS:
         settings["rotation"] = 0
+    if settings["focus"] not in ("auto", "manual", "tap"):
+        settings["focus"] = "auto"
+    settings["ae_lock"] = settings["awb_lock"] = False  # a lock from last time would freeze a bad start
     if settings["output"] not in OUTPUTS:
         settings["output"] = DEFAULTS["output"]
     return settings, ""

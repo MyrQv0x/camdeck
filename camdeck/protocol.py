@@ -5,11 +5,21 @@ HEADER = struct.Struct(">QI")  # pts and flags, payload size
 CONFIG = 1 << 62
 KEYFRAME = 1 << 61
 MAX_PACKET = 32 * 1024 * 1024
-SET_TORCH = 18
+SET_TORCH = 18  # understood by every scrcpy server
+SET_SETTING = 100  # CamDeck server only
+UNSET = -(1 << 63)  # back to the camera's own choice
+
+# Setting ids, shared with CameraControls.java
+(FOCUS_DISTANCE, FOCUS_POINT, EXPOSURE_TIME, ISO, EV, AE_LOCK, AWB_MODE, AWB_LOCK, RED_GAIN, BLUE_GAIN,
+ ANTIBANDING, OIS, STABILIZATION, NOISE_REDUCTION, EDGE, ZOOM, TORCH) = range(1, 18)
 
 
 def set_torch(on):
     return struct.pack(">BB", SET_TORCH, bool(on))
+
+
+def set_setting(setting, value):
+    return struct.pack(">BBq", SET_SETTING, setting, value)
 
 
 class Packets:

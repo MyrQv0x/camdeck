@@ -1,3 +1,4 @@
+// Modified for CamDeck: camera settings (see CameraControls).
 package com.genymobile.scrcpy.control;
 
 import com.genymobile.scrcpy.AndroidVersions;
@@ -425,6 +426,9 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
             switch (type) {
                 case ControlMessage.TYPE_CAMERA_SET_TORCH:
                     cameraCapture.setTorchEnabled(msg.getOn());
+                    return true;
+                case ControlMessage.TYPE_CAMERA_SET_SETTING:
+                    cameraCapture.setSetting(msg.getId(), msg.getValue());
                     return true;
                 case ControlMessage.TYPE_CAMERA_ZOOM_IN:
                     cameraCapture.zoomIn();

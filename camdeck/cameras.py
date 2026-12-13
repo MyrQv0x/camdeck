@@ -1,4 +1,5 @@
 """Cameras and capture modes, parsed from the server's camera list."""
+import json
 import re
 from dataclasses import dataclass
 
@@ -12,6 +13,7 @@ CAMERA = re.compile(r"--camera-id=(\S+)\s+\((\w+), (\d+x\d+)")
 FPS = re.compile(r"fps=\{([\d, ]+)\}")
 ZOOM = re.compile(r"zoom-range=\[[\d.]+, ([\d.]+)\]")
 SIZE = re.compile(r"\s+- (\d+)x(\d+)")
+CAPS = re.compile(r"\s+caps=(\{.*\})\s*$")  # printed by the CamDeck server only
 
 
 @dataclass(frozen=True)
@@ -40,6 +42,7 @@ class Camera:
     sensor: str
     max_zoom: float
     modes: list
+    caps: dict  # what the manual controls may use; empty with a stock server
 
     @property
     def label(self):
@@ -76,9 +79,13 @@ def parse_cameras(text):
             current = {"id": head.group(1), "facing": head.group(2), "sensor": head.group(3),
                        "zoom": float(zoom.group(1)) if zoom else 1.0,
                        "rates": [int(r) for r in rates.group(1).split(",")] if rates else [],
-                       "sizes": [], "fast": []}
+                       "sizes": [], "fast": [], "caps": {}}
             found.append(current)
             fast = False
+            continue
+        caps = CAPS.match(line)
+        if caps and current:
+            current["caps"] = json.loads(caps.group(1))
             continue
         if "High speed capture" in line:
             fast = True
@@ -96,5 +103,5 @@ def parse_cameras(text):
     for item in found:
         modes = build_modes(item["rates"], item["sizes"], item["fast"])
         if modes:
-            cameras[item["id"]] = Camera(item["id"], item["facing"], item["sensor"], item["zoom"], modes)
+            cameras[item["id"]] = Camera(item["id"], item["facing"], item["sensor"], item["zoom"], modes, item["caps"])
     return cameras

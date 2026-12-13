@@ -1,4 +1,5 @@
 import json
+import re
 import shutil
 import struct
 import subprocess
@@ -7,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from camdeck import adb, loopback, protocol, server, settings
+from camdeck import adb, controls, loopback, protocol, server, settings
 from camdeck.cameras import Mode, parse_cameras
 from camdeck.pipeline import ffmpeg_args
 
@@ -20,6 +21,7 @@ LISTING = """[server] INFO: List of cameras:
         - 176x144
       High speed capture (--camera-high-speed):
         - 1280x720 (fps={120, 240})
+      caps={"focus_max": 10.0, "focus_point": true, "exposure": [100000, 30000000000], "iso": [50, 6400], "ev": [-24, 24], "ev_step": 0.16666, "ae_lock": true, "awb": [0, 1, 5], "awb_lock": true, "manual_wb": true, "antibanding": [0, 1, 2, 3], "ois": [0, 1], "stabilization": [0, 1], "noise_reduction": [0, 1], "edge": [0]}
     --camera-id=1    (front, 1600x1200, fps={30, 60})
         - 1920x1080
     --camera-id=2    (back, 100x100, fps={30})
@@ -82,6 +84,45 @@ class ServerTests(unittest.TestCase):
         plain = server.stream_options("1", Mode(3840, 2160, 30), 1.0, False)
         self.assertIn("video_bit_rate=25000000", plain)
         self.assertFalse([o for o in plain if o.startswith(("camera_zoom", "camera_torch", "camera_high"))])
+
+
+class ControlTests(unittest.TestCase):
+    def setUp(self):
+        self.cameras = parse_cameras(LISTING)
+        self.caps = self.cameras["0"].caps
+
+    def test_stock_server_has_no_capabilities(self):
+        self.assertEqual(self.cameras["1"].caps, {})
+        state = controls.wanted(dict(settings.DEFAULTS, focus="manual", awb=5), {}, 30, False)
+        self.assertEqual(sorted(state), [protocol.ZOOM, protocol.TORCH])
+
+    def test_defaults_leave_the_camera_alone(self):
+        state = controls.wanted(settings.DEFAULTS, self.caps, 30, False)
+        self.assertEqual(state, {protocol.ZOOM: 1000, protocol.TORCH: 0})
+
+    def test_manual_values_stay_in_range(self):
+        chosen = dict(settings.DEFAULTS, focus="manual", focus_distance=5.0, manual_exposure=True,
+                      shutter=10**10, iso=99999, awb=controls.MANUAL_GAINS, antibanding=1, edge=2, ev=5)
+        state = controls.wanted(chosen, self.caps, 30, False)
+        self.assertEqual(state[protocol.FOCUS_DISTANCE], 10000)
+        self.assertEqual(state[protocol.EXPOSURE_TIME], 33333333)  # not longer than one frame
+        self.assertEqual(state[protocol.ISO], 6400)
+        self.assertEqual((state[protocol.RED_GAIN], state[protocol.BLUE_GAIN]), (2000, 1700))
+        self.assertEqual(state[protocol.ANTIBANDING], 1)
+        for absent in (protocol.EV, protocol.EDGE, protocol.AWB_MODE, protocol.FOCUS_POINT):
+            self.assertNotIn(absent, state)
+        self.assertNotIn(protocol.ISO, controls.wanted(chosen, self.caps, 120, True))
+
+    def test_changes_remove_first(self):
+        self.assertEqual(controls.changes({1: 5, 17: 0}, {2: 7, 17: 0}), [(1, protocol.UNSET), (2, 7)])
+
+    def test_setting_ids_match_the_server(self):
+        java = (Path(__file__).parent.parent / "server/src/main/java/com/genymobile/scrcpy/video"
+                / "CameraControls.java").read_text(encoding="utf-8")
+        ids = {name: int(number) for name, number in re.findall(r"static final int (\w+) = (\d+);", java)}
+        self.assertEqual(ids, {name: getattr(protocol, name) for name in ids})
+        self.assertEqual(len(ids), 17)
+        self.assertEqual(protocol.set_setting(protocol.ISO, 100), b"\x64\x04" + (100).to_bytes(8, "big"))
 
 
 class AdbTests(unittest.TestCase):
@@ -163,6 +204,26 @@ class PipelineTests(unittest.TestCase):
         frames = [line for line in output.decode().splitlines() if not line.startswith("#")]
         self.assertEqual(len(frames), 20)
         self.assertEqual(int(frames[0].split(",")[4]), 1280 * 720 * 3 // 2)
+
+    def test_click_maps_back_through_the_filters(self):
+        # A white box centred at (0.1875, 0.1875) of the camera picture.
+        source = subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                                 "color=black:size=320x240,drawbox=x=40:y=30:w=40:h=30:color=white:t=fill",
+                                 "-frames:v", "2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-f", "h264", "-"],
+                                capture_output=True, check=True).stdout
+        for flip_h, flip_v, rotation in ((False, False, 0), (True, False, 0), (False, False, 90),
+                                         (True, True, 90), (False, False, 180), (False, True, 270)):
+            args = ffmpeg_args("DEVICE", "1280x720", flip_h, flip_v, rotation)
+            sink = args.index("v4l2")
+            args[sink:sink + 2] = ["rawvideo", "-"]
+            frame = subprocess.run(["ffmpeg", *args], input=source, capture_output=True, check=True).stdout
+            white = [i for i in range(1280 * 720) if frame[i] > 200]
+            x = sum(i % 1280 for i in white) / len(white) / 1280
+            y = sum(i // 1280 for i in white) / len(white) / 720
+            point = controls.camera_point(x, y, (320, 240), (1280, 720), flip_h, flip_v, rotation)
+            for got in point:
+                self.assertAlmostEqual(got, 0.1875, delta=0.01, msg=(flip_h, flip_v, rotation))
+        self.assertIsNone(controls.camera_point(0.01, 0.5, (320, 240), (1280, 720), False, False, 0))
 
 
 if __name__ == "__main__":

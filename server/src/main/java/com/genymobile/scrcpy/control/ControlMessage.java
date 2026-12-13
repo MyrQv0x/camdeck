@@ -1,3 +1,4 @@
+// Modified for CamDeck: camera settings (see CameraControls).
 package com.genymobile.scrcpy.control;
 
 import com.genymobile.scrcpy.model.Position;
@@ -30,6 +31,8 @@ public final class ControlMessage {
     public static final int TYPE_CAMERA_ZOOM_OUT = 20;
     public static final int TYPE_RESIZE_DISPLAY = 21;
     public static final int TYPE_SCAN_FILE = 22;
+    // CamDeck: far above the upstream types, so that new upstream ones do not collide
+    public static final int TYPE_CAMERA_SET_SETTING = 100;
 
     public static final long SEQUENCE_INVALID = 0;
 
@@ -56,6 +59,7 @@ public final class ControlMessage {
     private int id;
     private byte[] data;
     private boolean on;
+    private long value;
     private int vendorId;
     private int productId;
     private int width;
@@ -188,6 +192,14 @@ public final class ControlMessage {
         return msg;
     }
 
+    public static ControlMessage createCameraSetSetting(int id, long value) {
+        ControlMessage msg = new ControlMessage();
+        msg.type = TYPE_CAMERA_SET_SETTING;
+        msg.id = id;
+        msg.value = value;
+        return msg;
+    }
+
     public static ControlMessage createScanFile(String path) {
         ControlMessage msg = new ControlMessage();
         msg.type = TYPE_SCAN_FILE;
@@ -265,6 +277,10 @@ public final class ControlMessage {
 
     public byte[] getData() {
         return data;
+    }
+
+    public long getValue() {
+        return value;
     }
 
     public boolean getOn() {

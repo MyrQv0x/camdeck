@@ -2,15 +2,22 @@
 import os
 import re
 import subprocess
+from pathlib import Path
 
 from camdeck import adb
 
 STOCK_JARS = ("/usr/share/scrcpy/scrcpy-server", "/usr/local/share/scrcpy/scrcpy-server")
 DEVICE_JAR = "/data/local/tmp/camdeck-server.jar"
+BUILT = Path(__file__).resolve().parent.parent / "build" / "server"  # written by tools/build_server.py
 
 
-def locate():
-    """Return (jar path, version). The server refuses to start with any other version number."""
+def locate(built=BUILT):
+    """Return (jar path, version). The server refuses to start with any other version number.
+
+    The CamDeck server is used when it was built, else the stock one, which has no manual controls.
+    """
+    if (built / "scrcpy-server").is_file() and (built / "version").is_file():
+        return str(built / "scrcpy-server"), (built / "version").read_text(encoding="utf-8").strip()
     jar = next((path for path in STOCK_JARS if os.path.isfile(path)), None)
     if not jar:
         raise RuntimeError("The scrcpy server was not found. Install scrcpy.")

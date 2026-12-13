@@ -1,14 +1,15 @@
 # CamDeck
 
-Use an Android phone as a webcam on Linux. Nothing is installed on the phone.
+Use an Android phone as a webcam on Linux, with manual camera controls. Nothing is installed on the phone.
 
-CamDeck runs the [scrcpy](https://github.com/Genymobile/scrcpy) server on the phone over adb and writes the
-video into a [v4l2loopback](https://github.com/v4l2loopback/v4l2loopback) device, which other programs see as
-a camera.
+CamDeck runs a [scrcpy](https://github.com/Genymobile/scrcpy) server on the phone over adb and writes the video
+into a [v4l2loopback](https://github.com/v4l2loopback/v4l2loopback) device, which other programs see as a camera.
 
 **Status:** early. Tested with one phone (Android 16) over USB, on CachyOS with Python 3.14.
 
 ## Features
+
+With the server that ships with scrcpy:
 
 - USB, or wireless debugging (not tested yet)
 - every camera the phone exposes, with its resolutions and high speed modes
@@ -17,8 +18,23 @@ a camera.
 - live preview and the measured frame rate
 - a fixed output size, so a resolution change does not freeze the programs that read the camera
 
-Planned: manual and tap focus, exposure time, ISO, exposure compensation, white balance, anti-banding,
-stabilization, noise reduction and the microphone. These need a modified server.
+With the CamDeck server (build it, see below), limited to what the phone allows:
+
+- manual focus and focus by clicking the preview
+- shutter speed, ISO, exposure compensation, exposure lock, anti-banding
+- white balance presets, manual gains and lock
+- optical and video stabilization, noise reduction, sharpening
+
+Checked on the tested phone:
+
+- the camera's frame metadata shows the requested focus distance, tap regions, shutter speed, ISO, exposure and
+  white balance locks, anti-banding, stabilization, noise reduction, sharpening, zoom and torch
+- shutter speed, ISO, exposure compensation, white balance presets and gains, and noise reduction also change
+  the picture
+
+Whether the picture is sharp where you focused has not been checked yet.
+
+Planned: the microphone.
 
 ## Requirements
 
@@ -45,15 +61,28 @@ sudo modprobe v4l2loopback card_label=CamDeck exclusive_caps=1
 python3 -m camdeck
 ```
 
-`./install.sh` adds CamDeck to the application menu. It points at this folder, so run it again if you move it.
+`python3 install.py` adds CamDeck to the application menu. It points at this folder, so run it again if you
+move it.
 
 Settings are saved in `~/.config/camdeck/settings.json`. CamDeck copies the server to
 `/data/local/tmp/camdeck-server.jar` on the phone.
 
+## Build the CamDeck server
+
+It needs JDK 17, Android platform 37.2 and build-tools 37.0.0. The first script installs what is missing into
+`~/Android/Sdk` (on Arch it installs the JDK with `sudo pacman`) and asks you to accept Google's licences.
+
+```sh
+python3 tools/setup_toolchain.py
+python3 tools/build_server.py
+```
+
+CamDeck uses `build/server/scrcpy-server` when it exists. Delete `build/` to go back to the stock server.
+
 ## Frame rates
 
 A phone can list a high speed mode and still deliver fewer frames, because its video encoder is too slow.
-The status line shows what arrives.
+The status line shows what arrives. Manual controls do not work in high speed modes.
 
 ## Tests
 
@@ -63,4 +92,8 @@ python3 -m unittest
 
 ## License
 
-[GPL-3.0-or-later](LICENSE)
+CamDeck is [GPL-3.0-or-later](LICENSE).
+
+`server/` is the server of [scrcpy](https://github.com/Genymobile/scrcpy) 5.1 by Genymobile and Romain Vimont,
+under the [Apache License 2.0](server/LICENSE). The files changed for CamDeck say so in their first line;
+`CameraControls.java` is new and GPL-3.0-or-later.
