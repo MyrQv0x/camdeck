@@ -1,5 +1,6 @@
 """The window's wiring, without a phone: what each control sends to the server."""
 import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,10 +8,12 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import QProcess
 from PySide6.QtWidgets import QApplication
 
 from camdeck import controls, protocol
 from camdeck.cameras import parse_cameras
+from camdeck.session import end, process
 from camdeck.window import Window
 from tests.test_core import LISTING
 
@@ -89,6 +92,19 @@ class WindowTests(unittest.TestCase):
         self.assertFalse(window.focus.isEnabled())
         self.assertFalse(window.awb.isEnabled())
         self.assertTrue(window.hint.text())
+
+
+class SessionTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("setpriv"), "needs ffmpeg and setpriv")
+    def test_ffmpeg_is_ended_without_being_killed(self):
+        # ffmpeg waiting for input ignores SIGTERM, so only closing the input ends it at once.
+        child = process("ffmpeg", ["-v", "quiet", "-f", "h264", "-i", "pipe:0", "-f", "null", "-"])
+        child.start()
+        self.assertTrue(child.waitForStarted())
+        child.waitForFinished(300)  # let it reach the blocking read
+        end(child)
+        self.assertEqual(child.state(), QProcess.ProcessState.NotRunning)
+        self.assertEqual(child.exitStatus(), QProcess.ExitStatus.NormalExit)
 
 
 if __name__ == "__main__":

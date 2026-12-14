@@ -21,9 +21,12 @@ def process(program, args):
     return child
 
 
-def end(child, grace=0):
-    """Wait `grace` ms for the process to exit on its own, then stop it."""
-    if child and not child.waitForFinished(grace):
+def end(child, grace=1000):
+    """Close the input, wait `grace` ms for the process to exit on its own, then stop it."""
+    if not child:
+        return
+    child.closeWriteChannel()  # ffmpeg waiting for input ignores SIGTERM
+    if not child.waitForFinished(grace):
         child.terminate()
         if not child.waitForFinished(2000):
             child.kill()
@@ -87,7 +90,7 @@ class Session(QObject):
             if socket:
                 socket.abort()
                 socket.deleteLater()
-        end(child, grace=1000)  # the server exits by itself once its sockets close
+        end(child)  # the server exits by itself once its sockets close
         if port:
             try:
                 adb.run("-s", self.phone, "forward", "--remove", f"tcp:{port}")
