@@ -1,5 +1,6 @@
 """The CamDeck window."""
 import subprocess
+import time
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QImage, QPixmap
@@ -7,12 +8,15 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout
                                QPushButton, QSlider, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
 from camdeck import adb, controls, loopback, protocol, server, settings as store
+from camdeck.background import Background
 from camdeck.cameras import parse_cameras
 from camdeck.pipeline import OUTPUTS, PREVIEW, ROTATIONS, ffmpeg_args
 from camdeck.session import Session
 
 ERRORS = (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired)
 SLIDER = 1000  # steps of the focus slider
+RETRIES = 10  # attempts to find the phone or bring a dead stream back
+STEADY = 10  # seconds a stream must last before the attempts start over
 
 
 class Preview(QLabel):
@@ -23,19 +27,27 @@ class Preview(QLabel):
 
 
 class Window(QWidget):
-    def __init__(self, config_path):
+    def __init__(self, config_path, background=None):
         super().__init__()
         self.setWindowTitle("CamDeck")
         self.config_path = config_path
         self.settings, warning = store.load(config_path)
-        self.cameras, self.jar, self.version = {}, None, None
+        self.cameras, self.version = {}, None
         self.restart = False
+        self.background = background or Background(self)
+        self.job = 0  # bumped by stop(), so that late results are dropped
+        self.active = False  # the camera is on or on its way: the button says Stop
+        self.tries = 0
+        self.lost = False  # a live stream died and is being brought back
+        self.live_since = 0.0
+        self.retry_timer = QTimer(self, singleShot=True)
+        self.retry_timer.timeout.connect(self.refresh)
         self.online = False  # the phone is streaming, so settings can be sent
         self.sent = {}  # manual settings the server already has
         self.point = None  # last tap to focus, in camera picture coordinates
         self.session = Session(self)
         self.session.live.connect(self.went_live)
-        self.session.failed.connect(self.stopped)
+        self.session.failed.connect(self.died)
         self.session.frame.connect(self.show_frame)
         self.session.warning.connect(self.warned)
         self.notice = ""  # the last problem the server reported
@@ -61,7 +73,7 @@ class Window(QWidget):
         self.timer = QTimer(self, singleShot=True, interval=400)
         self.timer.timeout.connect(self.apply)
         self.connect_signals()
-        refresh.clicked.connect(self.refresh)
+        refresh.clicked.connect(lambda: self.asked(self.refresh))
         self.power.clicked.connect(self.toggle)
         self.status.setText(warning or "Looking for the phone...")
         QTimer.singleShot(50, self.refresh)
@@ -164,7 +176,7 @@ class Window(QWidget):
             else:
                 signal = widget.valueChanged
             signal.connect(lambda *_, value=kind: self.changed(value))
-        self.phone.currentIndexChanged.connect(lambda *_: self.start())
+        self.phone.currentIndexChanged.connect(lambda *_: self.asked(self.start))
         self.preview.clicked.connect(self.tap)
 
     # Showing the settings
@@ -295,14 +307,36 @@ class Window(QWidget):
 
     # Running
 
+    def asked(self, action):
+        """Run something the user asked for, with all attempts available again."""
+        self.tries, self.lost = 0, False
+        action()
+
+    def later(self, work, then):
+        """Run `work` off the GUI thread and pass its result to `then`, unless stop() came first."""
+        job = self.job
+
+        def done(result, error):
+            if job != self.job:
+                return
+            if error is None:
+                return then(result)
+            if not isinstance(error, ERRORS):
+                self.stopped(f"Unexpected error: {error!r}")
+                raise error
+            self.broke(str(error))
+
+        self.background.run(work, done)
+
     def refresh(self):
+        """Find the phone, then start its camera."""
         self.stop()
-        self.status.setText("Looking for the phone...")
+        self.busy("Looking for the phone...")
         self.fill_devices()
-        try:
-            phones, problems = adb.list_devices()
-        except ERRORS as error:
-            return self.stopped(str(error))
+        self.later(adb.list_devices, self.found)
+
+    def found(self, result):
+        phones, problems = result
         for problem in problems:
             print(f"camdeck: {problem}")
         self.phone.blockSignals(True)
@@ -312,9 +346,13 @@ class Window(QWidget):
             self.phone.addItem(f"{name}  ({link})", serial)
         self.phone.setCurrentIndex(max(self.phone.findData(self.settings["phone"]), 0 if phones else -1))
         self.phone.blockSignals(False)
+        # A freshly started adb server needs a moment to find the phone.
         if not phones:
-            return self.stopped("\n".join(["No phone found. Plug it in and allow USB debugging, or turn on "
-                                           "Wireless debugging, then press Refresh.", *problems]))
+            return self.retry("\n".join(["No phone found. Plug it in and allow USB debugging, or turn on "
+                                         "Wireless debugging. Press Refresh if it does not show up.", *problems]))
+        # Never turn on another phone's camera in place of the one that dropped out.
+        if self.lost and self.phone.findData(self.settings["phone"]) < 0:
+            return self.retry("Waiting for the phone to come back.")
         self.start()
 
     def start(self):
@@ -326,13 +364,21 @@ class Window(QWidget):
         if not self.device.currentData():
             return self.stopped("No virtual camera found. Load the v4l2loopback module (see the README).")
         try:
-            self.jar, self.version = server.locate()
-            listing = server.list_cameras(phone, self.jar, self.version)
-            self.cameras = parse_cameras(listing)
-            if not self.cameras:
-                raise RuntimeError(f"The phone listed no usable camera:\n{listing.strip()[-600:]}")
+            jar, version = server.locate()
         except ERRORS as error:
             return self.stopped(str(error))
+        self.version = version
+        self.busy("Reading the cameras...")
+        self.later(lambda: server.list_cameras(phone, jar, version), lambda listing: self.listed(phone, listing))
+
+    def listed(self, phone, listing):
+        try:
+            cameras = parse_cameras(listing)
+        except ERRORS as error:
+            return self.stopped(str(error))
+        if not cameras:
+            return self.stopped(f"The phone listed no usable camera:\n{listing.strip()[-600:]}")
+        self.cameras = cameras
         self.settings["phone"] = phone
         self.fill_controls()
         self.save()
@@ -341,17 +387,18 @@ class Window(QWidget):
     def stream(self):
         camera, mode = self.current()
         options = server.stream_options(camera.id, mode, self.settings["zoom"], self.settings["torch"])
-        self.status.setText("Starting camera...")
+        self.busy("Starting camera...")
         self.online, self.sent, self.notice = False, {}, ""
         try:
-            self.session.start(self.phone.currentData(), self.jar, self.version, options, self.pipeline())
+            self.session.start(self.phone.currentData(), self.version, options, self.pipeline())
         except ERRORS as error:
-            self.stop()
-            return self.stopped(str(error))
-        self.power.setText("Stop")
+            self.session.stop()
+            self.broke(str(error))
 
     def stop(self):
-        self.online = False
+        self.job += 1
+        self.retry_timer.stop()
+        self.active = self.online = False
         self.session.stop()
         self.power.setText("Start")
 
@@ -413,13 +460,11 @@ class Window(QWidget):
         self.push()
 
     def toggle(self):
-        if self.session.running:
+        if self.active:
             self.stop()
             self.status.setText("Stopped.")
-        elif self.phone.currentData():
-            self.start()
         else:
-            self.refresh()
+            self.asked(self.start if self.phone.currentData() else self.refresh)
 
     def save(self):
         try:
@@ -428,6 +473,7 @@ class Window(QWidget):
             self.status.setText(f"Settings not saved: {error}")
 
     def went_live(self):
+        self.live_since = time.monotonic()
         self.counted = self.session.frames
         self.status.setText(self.live_text())
         self.online = True
@@ -449,11 +495,42 @@ class Window(QWidget):
         rate, self.counted = self.session.frames - self.counted, self.session.frames
         if self.session.running and self.status.text().startswith("Live"):
             self.status.setText(self.live_text(rate))
+        if self.online and time.monotonic() - self.live_since > STEADY:
+            self.tries, self.lost = 0, False
+
+    def busy(self, message):
+        self.active = True
+        self.power.setText("Stop")
+        self.status.setText(message)
 
     def stopped(self, message):
-        self.online = False
+        self.active = self.online = self.lost = False
         self.power.setText("Start")
         self.status.setText(message)
+
+    def died(self, message, reconnect):
+        """The session ended by itself. Only a stream that was live is brought back."""
+        if reconnect and (self.online or self.lost):
+            self.lost = True
+            self.retry(message)
+        else:
+            self.stopped(message)
+
+    def broke(self, message):
+        """A step of starting failed."""
+        if self.lost:
+            self.retry(message)
+        else:
+            self.stopped(message)
+
+    def retry(self, message):
+        """Look for the phone again a little later, a limited number of times."""
+        if self.tries >= RETRIES:
+            return self.stopped(message)
+        self.tries += 1
+        self.online = False
+        self.busy(f"{message}\nTrying again ({self.tries}/{RETRIES})...")
+        self.retry_timer.start(1000 * min(self.tries, 5))
 
     def show_frame(self, data):
         image = QImage(data, *PREVIEW, PREVIEW[0] * 3, QImage.Format.Format_RGB888)

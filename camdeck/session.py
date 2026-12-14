@@ -35,7 +35,7 @@ def end(child, grace=1000):
 
 class Session(QObject):
     live = Signal()
-    failed = Signal(str)
+    failed = Signal(str, bool)  # the reason, and whether reconnecting to the phone could help
     frame = Signal(bytes)  # one raw RGB preview frame
     warning = Signal(str)  # the server reported a problem but keeps running
 
@@ -51,14 +51,14 @@ class Session(QObject):
     def running(self):
         return self.server is not None
 
-    def start(self, phone, jar, version, options, pipeline):
+    def start(self, phone, version, options, pipeline):
+        """Start the server, which server.list_cameras has already pushed to the phone."""
         self.stop()
         self.phone, self.pipeline = phone, pipeline
         self.packets, self.gate = protocol.Packets(), protocol.Gate()
         self.log, self.partial, self.attempts, self.handshaken, self.announced = "", "", 0, False, False
         # A random id keeps this session apart from a scrcpy window running at the same time.
         scid = secrets.randbelow(0x7FFFFFFE) + 1
-        adb.run("-s", phone, "push", jar, server.DEVICE_JAR)
         self.port = int(adb.run("-s", phone, "forward", "tcp:0", f"localabstract:scrcpy_{scid:08x}"))
         command = server.command(phone, version, [f"scid={scid:08x}", *options])
         child = self.server = process(command[0], command[1:])
@@ -98,12 +98,12 @@ class Session(QObject):
                 # Expected when the phone was unplugged; the forward is gone with it.
                 print(f"camdeck: {error}")
 
-    def _fail(self, message):
+    def _fail(self, message, reconnect=True):
         if self.server:
             self._read_log(self.server)
         log = self.log
         self.stop()
-        self.failed.emit(f"{message}\n{log.strip()[-600:]}".strip())
+        self.failed.emit(f"{message}\n{log.strip()[-600:]}".strip(), reconnect)
 
     def _read_log(self, child):
         if child is self.server:
@@ -186,7 +186,7 @@ class Session(QObject):
             if child is self.ffmpeg:
                 error = bytes(child.readAllStandardError()).decode(errors="replace").strip()[-600:]
                 self.ffmpeg = None
-                self._fail(f"Writing to the virtual camera stopped.\n{error}")
+                self._fail(f"Writing to the virtual camera stopped.\n{error}", reconnect=False)
 
         child.readyReadStandardOutput.connect(read)
         child.finished.connect(lambda *_: finished())

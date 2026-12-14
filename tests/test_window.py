@@ -2,29 +2,54 @@
 import os
 import shutil
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QProcess
+from PySide6.QtCore import QEventLoop, QProcess, QThread, QTimer
 from PySide6.QtWidgets import QApplication
 
 from camdeck import controls, protocol
+from camdeck.background import Background
 from camdeck.cameras import parse_cameras
-from camdeck.session import end, process
-from camdeck.window import Window
+from camdeck.session import Session, end, process
+from camdeck.window import RETRIES, STEADY, Window
 from tests.test_core import LISTING
 
 app = QApplication.instance() or QApplication([])
 
 
+class Jobs:
+    """Stands in for the background thread: a call runs only when the test says so."""
+
+    def __init__(self):
+        self.pending = []
+
+    def run(self, work, then):
+        self.pending.append((work, then))
+
+    def finish(self):
+        work, then = self.pending.pop(0)
+        try:
+            result, error = work(), None
+        except Exception as caught:
+            result, error = None, caught
+        then(result, error)
+
+
+def make_window(case):
+    folder = tempfile.TemporaryDirectory()
+    case.addCleanup(folder.cleanup)
+    return Window(Path(folder.name) / "settings.json", background=Jobs())
+
+
 class WindowTests(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.window = Window(Path(folder.name) / "settings.json")
+        self.window = make_window(self)
         self.window.cameras = parse_cameras(LISTING)
         self.window.fill_controls()
         self.messages = []
@@ -94,7 +119,165 @@ class WindowTests(unittest.TestCase):
         self.assertTrue(window.hint.text())
 
 
+PHONE, OTHER = ("SERIAL1", "Phone"), ("SERIAL2", "Other")
+
+
+class ConnectionTests(unittest.TestCase):
+    """Finding the phone, starting the stream and bringing it back."""
+
+    def setUp(self):
+        self.phones = [PHONE]
+        self.listing = LISTING
+        for target, replacement in (
+                ("camdeck.loopback.devices", lambda: [("/dev/video10", "CamDeck")]),
+                ("camdeck.adb.list_devices", lambda: (list(self.phones), [])),
+                ("camdeck.server.locate", lambda: ("jar", "5.1")),
+                ("camdeck.server.list_cameras", lambda *_: self.read_listing())):
+            patcher = mock.patch(target, replacement)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.window = make_window(self)
+        self.jobs = self.window.background
+        self.window.session.start = self.started = mock.Mock()
+
+    def read_listing(self):
+        if isinstance(self.listing, Exception):
+            raise self.listing
+        return self.listing
+
+    def run_jobs(self):
+        while self.jobs.pending:
+            self.jobs.finish()
+
+    def go_live(self):
+        self.window.refresh()
+        self.run_jobs()
+        self.window.went_live()
+
+    def retry_now(self):
+        self.assertTrue(self.window.retry_timer.isActive(), self.window.status.text())
+        self.window.retry_timer.stop()
+        self.window.retry_timer.timeout.emit()
+        self.run_jobs()
+
+    def assert_given_up(self, text):
+        self.assertFalse(self.window.retry_timer.isActive())
+        self.assertEqual(self.window.power.text(), "Start")
+        self.assertIn(text, self.window.status.text())
+
+    def test_nothing_blocks_until_the_background_answers(self):
+        self.window.refresh()
+        self.assertEqual(self.window.power.text(), "Stop")
+        self.started.assert_not_called()
+        self.run_jobs()
+        self.assertEqual(self.started.call_args.args[:2], ("SERIAL1", "5.1"))
+
+    def test_stop_drops_a_late_result(self):
+        self.window.refresh()
+        self.window.toggle()
+        self.run_jobs()
+        self.started.assert_not_called()
+        self.assertEqual(self.window.status.text(), "Stopped.")
+
+    def test_waits_for_the_phone_up_to_a_limit(self):
+        self.phones = []
+        self.window.refresh()
+        self.run_jobs()
+        for _ in range(RETRIES):
+            self.retry_now()
+        self.assert_given_up("No phone found")
+
+    def test_stop_cancels_the_waiting(self):
+        self.phones = []
+        self.window.refresh()
+        self.run_jobs()
+        self.window.toggle()
+        self.assertFalse(self.window.retry_timer.isActive())
+
+    def test_a_dead_stream_comes_back_on_the_same_phone_only(self):
+        self.go_live()
+        self.window.session.failed.emit("The camera stopped.", True)
+        self.phones = [OTHER]
+        self.retry_now()
+        self.assertEqual(self.started.call_count, 1)
+        self.phones = [OTHER, PHONE]
+        self.retry_now()
+        self.assertEqual(self.started.call_count, 2)
+        self.assertEqual(self.started.call_args.args[0], "SERIAL1")
+
+    def test_errors_are_retried_only_while_reconnecting(self):
+        self.listing = RuntimeError("device offline")
+        self.window.refresh()
+        self.run_jobs()
+        self.assert_given_up("device offline")
+        self.listing = LISTING
+        self.go_live()
+        self.window.session.failed.emit("The camera stopped.", True)
+        self.listing = RuntimeError("device offline")
+        self.retry_now()
+        self.assertTrue(self.window.retry_timer.isActive())
+
+    def test_what_is_not_retried(self):
+        self.window.refresh()
+        self.run_jobs()
+        self.window.session.failed.emit("The camera stopped.", True)  # it never went live
+        self.assert_given_up("The camera stopped.")
+        self.go_live()
+        self.window.session.failed.emit("Writing to the virtual camera stopped.", False)
+        self.assert_given_up("virtual camera")
+        self.listing = "[server] INFO: List of cameras:"
+        self.window.refresh()
+        self.run_jobs()
+        self.assert_given_up("no usable camera")
+
+    def test_a_bug_does_not_leave_the_window_waiting(self):
+        self.listing = KeyError("sizes")
+        self.window.refresh()
+        with self.assertRaises(KeyError):
+            self.run_jobs()
+        self.assert_given_up("Unexpected error")
+
+    def test_only_a_steady_stream_resets_the_retries(self):
+        self.go_live()
+        self.window.tries = 3
+        self.window.show_rate()
+        self.assertEqual(self.window.tries, 3)
+        self.window.live_since = time.monotonic() - STEADY - 1
+        self.window.show_rate()
+        self.assertEqual(self.window.tries, 0)
+
+
+class BackgroundTests(unittest.TestCase):
+    def call(self, work):
+        loop, seen = QEventLoop(), []
+
+        def then(result, error):
+            seen.extend([result, error, QThread.currentThread() == app.thread()])
+            loop.quit()
+
+        Background(app).run(work, then)
+        QTimer.singleShot(5000, loop.quit)
+        loop.exec()
+        return seen
+
+    def test_work_runs_elsewhere_and_the_answer_comes_back_here(self):
+        result, error, here = self.call(lambda: threading.current_thread() is threading.main_thread())
+        self.assertEqual((result, error, here), (False, None, True))
+
+    def test_an_error_is_handed_over(self):
+        result, error, here = self.call(lambda: int("x"))
+        self.assertIsInstance(error, ValueError)
+        self.assertTrue(here)
+
+
 class SessionTests(unittest.TestCase):
+    def test_starting_does_not_push_the_server_again(self):
+        session = Session()
+        with mock.patch("camdeck.adb.run", return_value="1234") as run, \
+                mock.patch("camdeck.session.process"), mock.patch.object(Session, "_connect"):
+            session.start("SERIAL1", "5.1", [], [])
+        self.assertEqual([call.args[2] for call in run.call_args_list], ["forward"])
+
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("setpriv"), "needs ffmpeg and setpriv")
     def test_ffmpeg_is_ended_without_being_killed(self):
         # ffmpeg waiting for input ignores SIGTERM, so only closing the input ends it at once.

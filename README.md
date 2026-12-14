@@ -16,6 +16,7 @@ With the server that ships with scrcpy:
 - zoom and torch
 - mirror, upside down, rotation
 - live preview and the measured frame rate
+- reconnects on its own when a live stream drops (10 attempts; Stop cancels them)
 - a fixed output size, so a resolution change does not freeze the programs that read the camera
 
 With the CamDeck server (build it, see below), limited to what the phone allows:
