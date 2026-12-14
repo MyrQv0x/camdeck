@@ -29,7 +29,8 @@ PACKAGES = {
                "pyside": "pyside6"},
     "zypper": {"adb": "android-tools", "ffmpeg": "ffmpeg", "setpriv": "util-linux",
                "module": "v4l2loopback-kmp-default", "xcb-cursor": "libxcb-cursor0", "EGL": "Mesa-libEGL1",
-               "GL": "Mesa-libGL1", "xkbcommon": "libxkbcommon0", "fontconfig": "libfontconfig1", "dbus-1": "libdbus-1-3"},
+               "GL": "Mesa-libGL1", "xkbcommon": "libxkbcommon0", "fontconfig": "libfontconfig1", "dbus-1": "libdbus-1-3",
+               "gthread-2.0": "libgthread-2_0-0"},
 }
 # (asking, unattended)
 COMMANDS = {
