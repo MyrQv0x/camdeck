@@ -473,7 +473,14 @@ public class CameraCapture extends SurfaceCapture {
 
             @Override
             public void onCaptureCompleted(CameraCaptureSession session, CaptureRequest request, TotalCaptureResult result) {
-                controls.observe(result);
+                if (controls.observe(result) && session == currentSession) {
+                    try {
+                        requestBuilder = newRequest();
+                        setRepeatingRequest(session, requestBuilder.build());
+                    } catch (CameraAccessException | IllegalArgumentException | IllegalStateException e) {
+                        Ln.e("Could not apply the camera lock", e);
+                    }
+                }
             }
 
             @Override

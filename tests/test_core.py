@@ -119,7 +119,8 @@ class ControlTests(unittest.TestCase):
     def test_setting_ids_match_the_server(self):
         java = (Path(__file__).parent.parent / "server/src/main/java/com/genymobile/scrcpy/video"
                 / "CameraControls.java").read_text(encoding="utf-8")
-        ids = {name: int(number) for name, number in re.findall(r"static final int (\w+) = (\d+);", java)}
+        found = re.findall(r"^    static final int (\w+) = (\d+);", java, re.MULTILINE)
+        ids = {name: int(number) for name, number in found}
         self.assertEqual(ids, {name: getattr(protocol, name) for name in ids})
         self.assertEqual(len(ids), 17)
         self.assertEqual(protocol.set_setting(protocol.ISO, 100), b"\x64\x04" + (100).to_bytes(8, "big"))

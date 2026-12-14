@@ -50,6 +50,12 @@ public final class CameraControls {
     // Camera thread only: the last colour matrix picked by auto white balance
     private ColorSpaceTransform colorTransform;
 
+    // A lock asked for during manual gains has to wait until auto white balance has taken over again,
+    // or it would freeze the manual colours. Some phones never report CONVERGED, hence the limit.
+    private static final int SETTLE_FRAMES = 60;
+    // Camera thread only: results still to wait for
+    private int balanceSettling;
+
     void set(int id, long value) {
         if (value == UNSET) {
             values.remove(id);
@@ -58,14 +64,24 @@ public final class CameraControls {
         }
     }
 
-    void observe(CaptureResult result) {
+    /** Returns true when a held back lock may be applied now, so the request must be built again. */
+    boolean observe(CaptureResult result) {
+        boolean held = balanceSettling > 0;
         Integer awb = result.get(CaptureResult.CONTROL_AWB_MODE);
-        if (awb != null && awb != CameraMetadata.CONTROL_AWB_MODE_OFF) {
+        if (awb != null && awb == CameraMetadata.CONTROL_AWB_MODE_OFF) {
+            balanceSettling = SETTLE_FRAMES;
+        } else if (awb != null) {
             ColorSpaceTransform transform = result.get(CaptureResult.COLOR_CORRECTION_TRANSFORM);
             if (transform != null) {
                 colorTransform = transform;
             }
+            if (held) {
+                Integer state = result.get(CaptureResult.CONTROL_AWB_STATE);
+                boolean converged = state != null && state == CameraMetadata.CONTROL_AWB_STATE_CONVERGED;
+                balanceSettling = converged ? 0 : balanceSettling - 1;
+            }
         }
+        return held && balanceSettling == 0 && values.containsKey(AWB_LOCK);
     }
 
     void apply(CaptureRequest.Builder request, CameraCharacteristics characteristics, Size captureSize, int fps, boolean highSpeed) {
@@ -164,7 +180,7 @@ public final class CameraControls {
         }
         Long lock = values.get(AWB_LOCK);
         if (lock != null) {
-            request.set(CaptureRequest.CONTROL_AWB_LOCK, lock != 0);
+            request.set(CaptureRequest.CONTROL_AWB_LOCK, lock != 0 && balanceSettling == 0);
         }
     }
 
