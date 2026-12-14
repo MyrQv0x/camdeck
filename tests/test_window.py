@@ -110,6 +110,35 @@ class WindowTests(unittest.TestCase):
         self.assertIn("Could not apply camera setting 4", self.window.status.text())
         self.assertNotIn("fine", self.window.status.text())
 
+    def test_switching_to_manual_starts_from_what_the_camera_does(self):
+        window = self.window
+        window.session.measured = (11_111_111, 450, 2104, 1698)
+        self.sent()
+        window.manual_exposure.setChecked(True)
+        self.assertEqual(self.sent(), {protocol.EXPOSURE_TIME: 10_000_000, protocol.ISO: 500})
+        window.iso.setValue(800)
+        self.assertEqual(self.sent(), {protocol.ISO: 800}, "the user's own value must stay")
+        window.awb.setCurrentIndex(window.awb.findData(controls.MANUAL_GAINS))
+        sent = self.sent()
+        self.assertEqual((sent[protocol.RED_GAIN], sent[protocol.BLUE_GAIN]), (2100, 1700))
+
+    def test_manual_without_a_stream_keeps_the_saved_values(self):
+        self.window.session.measured = (11_111_111, 450, 2104, 1698)
+        self.window.online = False
+        self.window.manual_exposure.setChecked(True)
+        self.assertEqual(self.window.settings["iso"], 400)
+
+    def test_measured_values_are_read_and_kept_out_of_the_log(self):
+        chunks = [b"[server] INFO: measured=11111111 450 2104 1698\n[server] INFO: measured=junk\n"]
+        child = mock.Mock(readAllStandardOutput=lambda: chunks.pop(0))
+        session = self.window.session
+        session.server = child
+        session._read_log(child)
+        session.server = None
+        self.assertEqual(session.measured, (11_111_111, 450, 2104, 1698))
+        self.assertNotIn("11111111", session.log)
+        self.assertIn("measured=junk", session.log)
+
     def test_camera_without_capabilities(self):
         window = self.window
         window.camera.setCurrentIndex(window.camera.findData("1"))

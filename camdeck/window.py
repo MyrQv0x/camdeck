@@ -128,8 +128,9 @@ class Window(QWidget):
     def build_image_tab(self, tabs):
         form = self.tab(tabs, "Color && image")
         self.awb = QComboBox()
-        self.red_gain = QDoubleSpinBox(minimum=0.5, maximum=4.0, singleStep=0.05)
-        self.blue_gain = QDoubleSpinBox(minimum=0.5, maximum=4.0, singleStep=0.05)
+        low, high = controls.GAINS
+        self.red_gain = QDoubleSpinBox(minimum=low, maximum=high, singleStep=0.05)
+        self.blue_gain = QDoubleSpinBox(minimum=low, maximum=high, singleStep=0.05)
         self.awb_lock = QCheckBox("Lock white balance")
         form.addRow("White balance", self.awb)
         form.addRow("Red gain", self.red_gain)
@@ -407,8 +408,22 @@ class Window(QWidget):
         return ffmpeg_args(self.device.currentData(), settings["output"], settings["flip_h"],
                            settings["flip_v"], settings["rotation"], settings["preview"])
 
+    def match_camera(self, before):
+        """Switching to manual starts from what the camera does now, not from the saved values."""
+        measured = self.session.measured if self.online else None
+        if not measured:
+            return
+        settings = self.settings
+        if settings["manual_exposure"] and not before["manual_exposure"]:
+            camera, mode = self.current()
+            settings.update(controls.exposure_like(measured, camera.caps, mode.fps))
+        if settings["awb"] == controls.MANUAL_GAINS != before["awb"]:
+            settings.update(controls.gains_like(measured))
+
     def changed(self, kind):
+        before = dict(self.settings)
         self.read_controls()
+        self.match_camera(before)
         self.fill_controls()
         self.save()
         camera, _ = self.current()

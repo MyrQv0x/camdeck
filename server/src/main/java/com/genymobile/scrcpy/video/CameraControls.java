@@ -3,6 +3,7 @@
 package com.genymobile.scrcpy.video;
 
 import com.genymobile.scrcpy.model.Size;
+import com.genymobile.scrcpy.util.Ln;
 
 import android.graphics.Rect;
 import android.hardware.camera2.CameraCharacteristics;
@@ -53,8 +54,10 @@ public final class CameraControls {
     // A lock asked for during manual gains has to wait until auto white balance has taken over again,
     // or it would freeze the manual colours. Some phones never report CONVERGED, hence the limit.
     private static final int SETTLE_FRAMES = 60;
-    // Camera thread only: results still to wait for
+    private static final long REPORT_NANOS = 500_000_000L;
+    // Camera thread only: results still to wait for, and when the values were last reported
     private int balanceSettling;
+    private long reported;
 
     void set(int id, long value) {
         if (value == UNSET) {
@@ -66,6 +69,7 @@ public final class CameraControls {
 
     /** Returns true when a held back lock may be applied now, so the request must be built again. */
     boolean observe(CaptureResult result) {
+        report(result);
         boolean held = balanceSettling > 0;
         Integer awb = result.get(CaptureResult.CONTROL_AWB_MODE);
         if (awb != null && awb == CameraMetadata.CONTROL_AWB_MODE_OFF) {
@@ -82,6 +86,25 @@ public final class CameraControls {
             }
         }
         return held && balanceSettling == 0 && values.containsKey(AWB_LOCK);
+    }
+
+    // The client starts manual control from these values
+    private void report(CaptureResult result) {
+        Long now = result.get(CaptureResult.SENSOR_TIMESTAMP);
+        Long time = result.get(CaptureResult.SENSOR_EXPOSURE_TIME);
+        Integer iso = result.get(CaptureResult.SENSOR_SENSITIVITY);
+        if (now == null || time == null || iso == null || now - reported < REPORT_NANOS) {
+            return;
+        }
+        reported = now;
+        // Auto exposure may brighten the picture after the sensor; manual exposure does not
+        Integer boost = result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST);
+        int sensitivity = boost == null ? iso : iso * boost / 100;
+        RggbChannelVector gains = result.get(CaptureResult.COLOR_CORRECTION_GAINS);
+        float green = gains == null ? 0 : (gains.getGreenEven() + gains.getGreenOdd()) / 2;
+        int red = green > 0 ? Math.round(gains.getRed() / green * 1000) : 0;
+        int blue = green > 0 ? Math.round(gains.getBlue() / green * 1000) : 0;
+        Ln.i("measured=" + time + " " + sensitivity + " " + red + " " + blue);
     }
 
     void apply(CaptureRequest.Builder request, CameraCharacteristics characteristics, Size captureSize, int fps, boolean highSpeed) {
@@ -148,14 +171,14 @@ public final class CameraControls {
     private void applyExposure(CaptureRequest.Builder request, int fps) {
         Long time = values.get(EXPOSURE_TIME);
         Long iso = values.get(ISO);
-        if (time != null || iso != null) {
+        // Both or nothing: they arrive one after the other, and a guess for the missing one would flash
+        if (time != null && iso != null) {
             long frame = 1_000_000_000L / (fps > 0 ? fps : 30);
-            long exposure = time != null ? time : frame / 2;
             request.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF);
-            request.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure);
-            request.set(CaptureRequest.SENSOR_SENSITIVITY, iso != null ? iso.intValue() : 400);
+            request.set(CaptureRequest.SENSOR_EXPOSURE_TIME, time);
+            request.set(CaptureRequest.SENSOR_SENSITIVITY, iso.intValue());
             // With auto exposure off the frame rate range is ignored, so set the frame length here
-            request.set(CaptureRequest.SENSOR_FRAME_DURATION, Math.max(frame, exposure));
+            request.set(CaptureRequest.SENSOR_FRAME_DURATION, Math.max(frame, time));
         }
         setInt(request, CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, EV);
         setInt(request, CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, ANTIBANDING);

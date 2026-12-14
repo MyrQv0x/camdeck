@@ -116,6 +116,18 @@ class ControlTests(unittest.TestCase):
     def test_changes_remove_first(self):
         self.assertEqual(controls.changes({1: 5, 17: 0}, {2: 7, 17: 0}), [(1, protocol.UNSET), (2, 7)])
 
+    def test_manual_exposure_starts_from_the_measured_one(self):
+        # 1/90 s is not offered: the nearest shutter is 1/100 s, so the ISO goes up to match.
+        self.assertEqual(controls.exposure_like((11_111_111, 450, 0, 0), self.caps, 30),
+                         {"shutter": 10_000_000, "iso": 500})
+        self.assertEqual(controls.exposure_like((33_333_333, 100_000, 0, 0), self.caps, 30)["iso"], 6400)
+        self.assertEqual(controls.exposure_like((0, 0, 0, 0), self.caps, 30), {})
+
+    def test_manual_gains_start_at_the_current_white_balance(self):
+        self.assertEqual(controls.gains_like((1, 1, 2104, 1698)), {"red_gain": 2.1, "blue_gain": 1.7})
+        self.assertEqual(controls.gains_like((1, 1, 9000, 100)), {"red_gain": 4.0, "blue_gain": 0.5})
+        self.assertEqual(controls.gains_like((1, 1, 0, 0)), {})
+
     def test_setting_ids_match_the_server(self):
         java = (Path(__file__).parent.parent / "server/src/main/java/com/genymobile/scrcpy/video"
                 / "CameraControls.java").read_text(encoding="utf-8")
@@ -124,6 +136,7 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(ids, {name: getattr(protocol, name) for name in ids})
         self.assertEqual(len(ids), 17)
         self.assertEqual(protocol.set_setting(protocol.ISO, 100), b"\x64\x04" + (100).to_bytes(8, "big"))
+        self.assertIn('Ln.i("measured="', java)
 
 
 class AdbTests(unittest.TestCase):

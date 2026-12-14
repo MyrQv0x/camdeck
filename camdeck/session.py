@@ -11,6 +11,7 @@ FRAME_BYTES = PREVIEW[0] * PREVIEW[1] * 3
 # If ffmpeg falls this far behind, drop video until the next key frame instead of adding delay.
 BACKLOG = 8 * 1024 * 1024
 CONNECT_ATTEMPTS = 100  # 100 ms apart
+MEASURED = "[server] INFO: measured="  # CamDeck server only: exposure ns, ISO, red and blue gain x 1000
 
 
 def process(program, args):
@@ -46,6 +47,7 @@ class Session(QObject):
         self.pipeline = []
         self.log = self.partial = ""  # server output: its tail, and an unfinished line
         self.frames = 0  # video frames handed to ffmpeg, for the frame rate readout
+        self.measured = None  # what the camera does now, as four ints
 
     @property
     def running(self):
@@ -57,6 +59,7 @@ class Session(QObject):
         self.phone, self.pipeline = phone, pipeline
         self.packets, self.gate = protocol.Packets(), protocol.Gate()
         self.log, self.partial, self.attempts, self.handshaken, self.announced = "", "", 0, False, False
+        self.measured = None
         # A random id keeps this session apart from a scrcpy window running at the same time.
         scid = secrets.randbelow(0x7FFFFFFE) + 1
         self.port = int(adb.run("-s", phone, "forward", "tcp:0", f"localabstract:scrcpy_{scid:08x}"))
@@ -101,18 +104,32 @@ class Session(QObject):
     def _fail(self, message, reconnect=True):
         if self.server:
             self._read_log(self.server)
-        log = self.log
+        log = self.log + self.partial
         self.stop()
         self.failed.emit(f"{message}\n{log.strip()[-600:]}".strip(), reconnect)
 
     def _read_log(self, child):
         if child is self.server:
             text = bytes(child.readAllStandardOutput()).decode(errors="replace")
-            self.log = (self.log + text)[-2000:]
             *lines, self.partial = (self.partial + text).split("\n")
             for line in lines:
+                if self._read_measured(line):
+                    continue  # frequent, so kept out of the log that error messages quote
+                self.log = (self.log + line + "\n")[-2000:]
                 if line.startswith(("[server] ERROR:", "[server] WARN:")):
                     self.warning.emit(line)
+
+    def _read_measured(self, line):
+        if not line.startswith(MEASURED):
+            return False
+        try:
+            values = tuple(int(value) for value in line[len(MEASURED):].split())
+        except ValueError:
+            return False  # stays in the log
+        if len(values) != 4:
+            return False
+        self.measured = values
+        return True
 
     def _connect(self):
         socket = self.video = QTcpSocket(self)
