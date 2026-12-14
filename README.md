@@ -5,13 +5,13 @@ Use an Android phone as a webcam on Linux, with manual camera controls. Nothing 
 CamDeck runs a [scrcpy](https://github.com/Genymobile/scrcpy) server on the phone over adb and writes the video
 into a [v4l2loopback](https://github.com/v4l2loopback/v4l2loopback) device, which other programs see as a camera.
 
-**Status:** early. Tested with one phone (Android 16) over USB, on CachyOS with Python 3.14.
+**Status:** early. Tested with one phone (Android 16) over USB and wireless debugging, on CachyOS with Python 3.14.
 
 ## Features
 
 With the server that ships with scrcpy:
 
-- USB, or wireless debugging (not tested yet)
+- USB or wireless debugging
 - every camera the phone exposes, with its resolutions and high speed modes
 - zoom and torch
 - mirror, upside down, rotation
@@ -33,7 +33,10 @@ Checked on the tested phone:
 - shutter speed, ISO, exposure compensation, white balance presets and gains, and noise reduction also change
   the picture
 
-Whether the picture is sharp where you focused has not been checked yet.
+The picture is sharp after manual focus and after focusing by a click.
+
+Known limit on the tested phone: manual exposure gives a darker picture than automatic exposure at the same
+shutter speed and ISO.
 
 Planned: the microphone.
 
