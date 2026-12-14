@@ -10,6 +10,10 @@ from camdeck.pipeline import ffmpeg_args
 class DecodeTests(unittest.TestCase):
     """Runs on distributions whose ffmpeg has no H.264 encoder, so the input is a stored sample."""
 
+    def test_this_ffmpeg_can_write_to_v4l2(self):
+        result = subprocess.run(["ffmpeg", "-hide_banner", "-h", "muxer=v4l2"], capture_output=True, text=True)
+        self.assertIn("Muxer video4linux2", result.stdout)
+
     def test_this_ffmpeg_decodes_h264(self):
         args = ffmpeg_args("DEVICE", "1280x720")
         sink = args.index("v4l2")
