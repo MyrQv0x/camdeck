@@ -11,16 +11,20 @@ DEVICE_JAR = "/data/local/tmp/camdeck-server.jar"
 BUILT = Path(__file__).resolve().parent.parent / "build" / "server"  # written by tools/build_server.py
 
 
+def has_own_server(built=BUILT):
+    return (built / "scrcpy-server").is_file() and (built / "version").is_file()
+
+
 def locate(built=BUILT):
     """Return (jar path, version). The server refuses to start with any other version number.
 
     The CamDeck server is used when it was built, else the stock one, which has no manual controls.
     """
-    if (built / "scrcpy-server").is_file() and (built / "version").is_file():
+    if has_own_server(built):
         return str(built / "scrcpy-server"), (built / "version").read_text(encoding="utf-8").strip()
     jar = next((path for path in STOCK_JARS if os.path.isfile(path)), None)
     if not jar:
-        raise RuntimeError("The scrcpy server was not found. Install scrcpy.")
+        raise RuntimeError("No server found. Build the CamDeck server (see the README) or install scrcpy.")
     output = subprocess.run(["scrcpy", "--version"], capture_output=True, text=True, timeout=10).stdout
     version = re.match(r"scrcpy (\S+)", output)
     if not version:
