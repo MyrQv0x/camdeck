@@ -22,6 +22,21 @@ def parse_devices(text):
     return devices
 
 
+def find_phone(serials, saved):
+    """Index of the saved phone in `serials`, or -1.
+
+    Over Wi-Fi the serial can be `address:port`, and the port changes whenever wireless debugging restarts.
+    """
+    if saved in serials:
+        return serials.index(saved)
+    address = saved.rpartition(":")[0]
+    if address:
+        for index, serial in enumerate(serials):
+            if serial.rpartition(":")[0] == address:
+                return index
+    return -1
+
+
 def list_devices():
     """Connect to phones that advertise wireless debugging, then return (devices, problems).
 

@@ -345,14 +345,15 @@ class Window(QWidget):
         for serial, name in phones:
             link = "Wi-Fi" if "._adb" in serial or ":" in serial else "USB"
             self.phone.addItem(f"{name}  ({link})", serial)
-        self.phone.setCurrentIndex(max(self.phone.findData(self.settings["phone"]), 0 if phones else -1))
+        saved = adb.find_phone([serial for serial, _ in phones], self.settings["phone"])
+        self.phone.setCurrentIndex(max(saved, 0 if phones else -1))
         self.phone.blockSignals(False)
         # A freshly started adb server needs a moment to find the phone.
         if not phones:
             return self.retry("\n".join(["No phone found. Plug it in and allow USB debugging, or turn on "
                                          "Wireless debugging. Press Refresh if it does not show up.", *problems]))
         # Never turn on another phone's camera in place of the one that dropped out.
-        if self.lost and self.phone.findData(self.settings["phone"]) < 0:
+        if self.lost and saved < 0:
             return self.retry("Waiting for the phone to come back.")
         self.start()
 

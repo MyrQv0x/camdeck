@@ -161,6 +161,16 @@ class AdbTests(unittest.TestCase):
             self.assertEqual(adb.list_devices(), ([("ABC", "Pixel 8")], ["adb connect failed: refused"]))
 
 
+    def test_saved_phone_is_found_after_the_wireless_port_changed(self):
+        serials = ["ABC123", "192.168.0.2:41000"]
+        self.assertEqual(adb.find_phone(serials, "ABC123"), 0)
+        self.assertEqual(adb.find_phone(serials, "192.168.0.2:40000"), 1)
+        self.assertEqual(adb.find_phone(serials, "192.168.0.3:40000"), -1)
+        self.assertEqual(adb.find_phone(serials, "XYZ"), -1)
+        self.assertEqual(adb.find_phone(serials, ""), -1)
+        self.assertEqual(adb.find_phone([], "ABC123"), -1)
+
+
 class LoopbackTests(unittest.TestCase):
     def test_find_and_choose(self):
         with tempfile.TemporaryDirectory() as root:
