@@ -38,7 +38,7 @@ def install_command_line_tools(target):
 def main():
     if not java_home():
         if not shutil.which("pacman"):
-            raise SystemExit("Install JDK 17, set JAVA_HOME and run this again.")
+            raise SystemExit("Install a JDK 17 or newer and run this again.")
         subprocess.run(["sudo", "pacman", "-S", "--needed", "jdk17-openjdk"], check=True)
     sdk = sdk_dir()
     manager = sdk / "cmdline-tools" / "latest" / "bin" / "sdkmanager"

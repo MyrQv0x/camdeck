@@ -2,6 +2,7 @@
 """Build the CamDeck server (the scrcpy server with camera controls) into build/server/."""
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -18,16 +19,23 @@ def sdk_dir():
     return Path(os.environ.get("ANDROID_HOME") or Path.home() / "Android" / "Sdk")
 
 
+def java_homes(jvm=Path("/usr/lib/jvm")):
+    """Where a JDK may be: JAVA_HOME, then `javac` on PATH, then the distribution's own folder."""
+    javac = shutil.which("javac")
+    found = [os.environ.get("JAVA_HOME"), javac and Path(javac).resolve().parent.parent]
+    return [Path(home) for home in found + sorted(jvm.glob("*")) if home]
+
+
 def java_home():
     """Return a JDK that is new enough, or None."""
-    for home in (os.environ.get("JAVA_HOME"), "/usr/lib/jvm/java-17-openjdk"):
-        javac = Path(home or "/nonexistent") / "bin" / "javac"
+    for home in java_homes():
+        javac = home / "bin" / "javac"
         if not javac.is_file():
             continue
         output = subprocess.run([javac, "-version"], capture_output=True, text=True).stdout
         version = re.match(r"javac (\d+)", output)
         if version and int(version.group(1)) >= JAVA_MINIMUM:
-            return Path(home)
+            return home
     return None
 
 
