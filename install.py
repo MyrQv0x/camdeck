@@ -28,8 +28,8 @@ PACKAGES = {
     "pacman": {"adb": "android-tools", "ffmpeg": "ffmpeg", "setpriv": "util-linux", "module": "v4l2loopback-dkms",
                "pyside": "pyside6"},
     "zypper": {"adb": "android-tools", "ffmpeg": "ffmpeg", "setpriv": "util-linux",
-               "module": "v4l2loopback-kmp-default", "xcb-cursor": "libxcb-cursor0", "EGL": "libEGL1",
-               "GL": "libGL1", "xkbcommon": "libxkbcommon0", "fontconfig": "libfontconfig1", "dbus-1": "libdbus-1-3"},
+               "module": "v4l2loopback-kmp-default", "xcb-cursor": "libxcb-cursor0", "EGL": "Mesa-libEGL1",
+               "GL": "Mesa-libGL1", "xkbcommon": "libxkbcommon0", "fontconfig": "libfontconfig1", "dbus-1": "libdbus-1-3"},
 }
 # (asking, unattended)
 COMMANDS = {
