@@ -158,7 +158,7 @@ def copy_application(source, app, launcher, entry):
                      "Name=CamDeck\n"
                      "Comment=Use an Android phone as a webcam\n"
                      f'Exec="{launcher}"\n'
-                     "Icon=camera-web\n"
+                     f"Icon={code / 'camdeck' / 'icon.svg'}\n"
                      "Categories=AudioVideo;Video;\n", encoding="utf-8")
 
 

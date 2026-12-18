@@ -63,12 +63,16 @@ class CopyTests(unittest.TestCase):
             source, target = Path(root) / "source", Path(root) / "with space"
             (source / "camdeck").mkdir(parents=True)
             (source / "camdeck" / "__main__.py").write_text("def main():\n    return 7\n", encoding="utf-8")
+            (source / "camdeck" / "icon.svg").write_text("<svg/>", encoding="utf-8")
             (source / "build" / "server").mkdir(parents=True)
             (source / "build" / "server" / "scrcpy-server").write_bytes(b"jar")
             app, launcher, entry = target / "app", target / "bin" / "camdeck", target / "camdeck.desktop"
             install.copy_application(source, app, launcher, entry)
             self.assertTrue((app / "app" / "build" / "server" / "scrcpy-server").is_file())
             self.assertIn(f'Exec="{launcher}"\n', entry.read_text(encoding="utf-8"))
+            icon = app / "app" / "camdeck" / "icon.svg"
+            self.assertTrue(icon.is_file())
+            self.assertIn(f"Icon={icon}\n", entry.read_text(encoding="utf-8"))
             (app / "venv" / "bin").mkdir(parents=True)
             (app / "venv" / "bin" / "python").symlink_to(sys.executable)
             self.assertEqual(subprocess.run([launcher], cwd=root).returncode, 7)
