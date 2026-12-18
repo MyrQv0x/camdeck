@@ -4,7 +4,7 @@ import sys
 from PySide6.QtCore import QLockFile, QStandardPaths
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from camdeck import server, settings
+from camdeck import server, settings, theme
 from camdeck.window import Window
 
 
@@ -12,6 +12,7 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName("CamDeck")
     app.setDesktopFileName("camdeck")
+    theme.apply(app)
     runtime = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.RuntimeLocation)
     lock = QLockFile(f"{runtime}/camdeck.lock")
     if not lock.tryLock(0):
