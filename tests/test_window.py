@@ -10,12 +10,15 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QEventLoop, QProcess, QThread, QTimer
+from PySide6.QtCore import QEventLoop, QPoint, QProcess, Qt, QThread, QTimer
+from PySide6.QtGui import QPixmap
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from camdeck import controls, protocol
 from camdeck.background import Background
 from camdeck.cameras import parse_cameras
+from camdeck.pipeline import PREVIEW
 from camdeck.session import Session, end, process
 from camdeck.window import RETRIES, STEADY, Window
 from tests.test_core import LISTING
@@ -82,6 +85,28 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(sent[protocol.FOCUS_POINT], 32768 << 16 | 32768)
         self.window.preview.clicked.emit(0.5, 0.5)
         self.assertIn(protocol.FOCUS_POINT, self.sent(), "the same spot must focus again")
+
+    def test_turning_the_preview_off_drops_late_frames(self):
+        frame = bytes(PREVIEW[0] * PREVIEW[1] * 3)
+        self.window.show_frame(frame)
+        self.window.show_preview.setChecked(False)
+        self.window.show_frame(frame)  # the old ffmpeg still runs for a moment
+        self.assertIsNone(self.window.preview.pixmap)
+        self.assertIn("preview is off", self.window.preview.message)
+
+    def test_a_click_is_placed_on_the_picture_not_on_the_bars(self):
+        preview = self.window.preview
+        clicks = []
+        preview.clicked.connect(lambda x, y: clicks.append((round(x, 2), round(y, 2))))
+        preview.resize(1032, 302)  # wider than 16:9: the picture fills the height, with bars on both sides
+        QTest.mouseClick(preview, Qt.MouseButton.LeftButton, pos=QPoint(516, 151))
+        self.assertEqual(clicks, [], "no click goes through while there is no picture")
+        preview.set_picture(QPixmap(*PREVIEW))
+        area = preview.area()
+        self.assertEqual((area.width(), area.height()), (480, 270))
+        QTest.mouseClick(preview, Qt.MouseButton.LeftButton, pos=QPoint(516 - 240 + 120, 151 + 67))
+        QTest.mouseClick(preview, Qt.MouseButton.LeftButton, pos=QPoint(100, 151))  # in the left bar
+        self.assertEqual(clicks, [(0.25, 0.75)])
 
     def test_other_controls(self):
         self.sent()
@@ -252,8 +277,13 @@ class ConnectionTests(unittest.TestCase):
         self.window.session.failed.emit("The camera stopped.", True)  # it never went live
         self.assert_given_up("The camera stopped.")
         self.go_live()
+        self.window.show_frame(bytes(PREVIEW[0] * PREVIEW[1] * 3))
+        self.window.preview.badge = "30 fps"
         self.window.session.failed.emit("Writing to the virtual camera stopped.", False)
         self.assert_given_up("virtual camera")
+        self.assertIsNone(self.window.preview.pixmap, "no frozen picture after the stream ended")
+        self.assertEqual(self.window.preview.badge, "")
+        self.assertIn("virtual camera", self.window.preview.message)
         self.listing = "[server] INFO: List of cameras:"
         self.window.refresh()
         self.run_jobs()

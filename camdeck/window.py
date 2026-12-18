@@ -2,12 +2,12 @@
 import subprocess
 import time
 
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QImage, QPixmap
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel,
-                               QPushButton, QSlider, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal
+from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
+from PySide6.QtWidgets import (QAbstractButton, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QHBoxLayout,
+                               QLabel, QPushButton, QSlider, QSpinBox, QToolBox, QToolButton, QVBoxLayout, QWidget)
 
-from camdeck import adb, controls, loopback, protocol, server, settings as store
+from camdeck import adb, controls, loopback, protocol, server, settings as store, theme
 from camdeck.background import Background
 from camdeck.cameras import parse_cameras
 from camdeck.pipeline import OUTPUTS, PREVIEW, ROTATIONS, ffmpeg_args
@@ -19,11 +19,85 @@ RETRIES = 10  # attempts to find the phone or bring a dead stream back
 STEADY = 10  # seconds a stream must last before the attempts start over
 
 
-class Preview(QLabel):
+class Preview(QWidget):
+    """The picture, scaled to fit, with the tap to focus mark, the frame rate and one corner button."""
     clicked = Signal(float, float)  # position as a fraction of the picture
 
+    def __init__(self, icon):
+        super().__init__()
+        self.setMinimumSize(320, 180)
+        self.logo = icon.pixmap(72, 72)
+        self.pixmap = None
+        self.message = ""  # shown while there is no picture
+        self.badge = ""  # top right corner of the picture
+        self.corner = None  # a widget kept in the bottom left corner of the picture
+        self.mark = None  # last tap, as a fraction of the picture
+        self.fade = QVariantAnimation(self, startValue=0.0, endValue=1.0, duration=1500)
+        self.fade.valueChanged.connect(self.update)
+
+    def area(self):
+        """Where the picture is drawn: as large as fits, centered, with its shape kept."""
+        shape = self.pixmap.size() if self.pixmap else QSize(*PREVIEW)
+        size = shape.scaled(self.size() - QSize(32, 32), Qt.AspectRatioMode.KeepAspectRatio)
+        rect = QRectF(QPointF(), size.toSizeF())
+        rect.moveCenter(QRectF(self.rect()).center())
+        return rect
+
+    def set_picture(self, pixmap):
+        self.pixmap = pixmap
+        self.update()
+
+    def clear(self):
+        self.pixmap = None
+        self.badge = ""
+        self.update()
+
+    def mark_at(self, x, y):
+        self.mark = (x, y)
+        self.fade.start()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+        painter.fillRect(self.rect(), QColor("#111214"))
+        area = self.area()
+        if not self.pixmap:
+            painter.fillRect(area, QColor("#18191c"))
+            painter.setOpacity(0.35)
+            painter.drawPixmap(round(area.center().x() - 36), round(area.center().y() - 72), self.logo)
+            painter.setOpacity(1.0)
+            painter.setPen(QColor("#8b8c93"))
+            painter.drawText(area.adjusted(24, area.height() / 2 + 16, -24, 0),
+                             Qt.AlignmentFlag.AlignHCenter | Qt.TextFlag.TextWordWrap, self.message)
+            return
+        painter.drawPixmap(area, self.pixmap, QRectF(self.pixmap.rect()))
+        if self.badge:
+            text = painter.fontMetrics().boundingRect(self.badge).adjusted(-10, -5, 10, 5)
+            text.moveTopRight(area.topRight().toPoint() + QPointF(-12, 12).toPoint())
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(0, 0, 0, 150))
+            painter.drawRoundedRect(text, 6, 6)
+            painter.setPen(QColor("#ffffff"))
+            painter.drawText(text, Qt.AlignmentFlag.AlignCenter, self.badge)
+        progress = self.fade.currentValue()
+        if self.mark and self.fade.state() == QVariantAnimation.State.Running:
+            # The square shrinks onto the spot, then fades out.
+            side = 64 * (1.4 - 0.4 * min(progress * 5, 1))
+            center = QPointF(area.left() + self.mark[0] * area.width(), area.top() + self.mark[1] * area.height())
+            painter.setOpacity(min(1.0, (1 - progress) / 0.3))
+            painter.setPen(QPen(QColor("#f5c451"), 2))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(QRectF(center.x() - side / 2, center.y() - side / 2, side, side))
+
+    def resizeEvent(self, event):
+        if self.corner:
+            area = self.area()
+            self.corner.move(round(area.left()) + 12, round(area.bottom()) - 12 - self.corner.sizeHint().height())
+
     def mousePressEvent(self, event):
-        self.clicked.emit(event.position().x() / self.width(), event.position().y() / self.height())
+        area, spot = self.area(), event.position()
+        if self.pixmap and area.contains(spot):
+            self.clicked.emit((spot.x() - area.left()) / area.width(), (spot.y() - area.top()) / area.height())
 
 
 class Window(QWidget):
@@ -52,21 +126,40 @@ class Window(QWidget):
         self.session.warning.connect(self.warned)
         self.notice = ""  # the last problem the server reported
 
-        self.preview = Preview(alignment=Qt.AlignmentFlag.AlignCenter)
-        self.preview.setFixedSize(*PREVIEW)
-        self.status = QLabel(wordWrap=True)
-        self.status.setMaximumWidth(PREVIEW[0])
-        self.power = QPushButton("Start")
-        tabs = QTabWidget()
-        refresh = self.build_camera_tab(tabs)
-        self.build_focus_tab(tabs)
-        self.build_image_tab(tabs)
-        self.build_output_tab(tabs)
+        icon = theme.icon()
+        self.setWindowIcon(icon)
+        self.resize(1080, 640)
+        self.preview = Preview(icon)
+        self.status = QLabel(wordWrap=True, objectName="status")
+        self.power = QPushButton("Start", objectName="power")
+        self.pill = QLabel(objectName="pill")
+        self.phone, refresh = QComboBox(minimumWidth=240), QPushButton("Refresh")
+        self.torch = QToolButton(self.preview, text="Torch", checkable=True, objectName="torch")
+        self.preview.corner = self.torch
+        self.hint = QLabel(wordWrap=True, objectName="hint")
+        sections = QToolBox()
+        self.build_camera_section(sections)
+        self.build_focus_section(sections)
+        self.build_exposure_section(sections)
+        self.build_image_section(sections)
+        self.build_output_section(sections)
+
+        logo = QLabel()
+        logo.setPixmap(icon.pixmap(28, 28))
+        top = strip("bar", QHBoxLayout(), logo, QLabel("CamDeck", objectName="title"), 16, self.phone, refresh,
+                    None, self.pill, self.power)
+        side = strip("side", QVBoxLayout(), self.hint, sections)
+        side.setFixedWidth(380)
+        body = QHBoxLayout()
+        body.setSpacing(0)
+        body.addWidget(self.preview, 1)
+        body.addWidget(side)
         layout = QVBoxLayout(self)
-        layout.addWidget(self.preview)
-        layout.addWidget(tabs)
-        layout.addWidget(self.status)
-        layout.addWidget(self.power)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(top)
+        layout.addLayout(body, 1)
+        layout.addWidget(strip("footer", QHBoxLayout(), self.status))
 
         self.fill_devices()
         self.fill_controls()
@@ -84,40 +177,33 @@ class Window(QWidget):
 
     # Building the widgets
 
-    def tab(self, tabs, title):
+    def section(self, sections, title):
         page = QWidget()
-        tabs.addTab(page, title)
+        sections.addItem(page, title)
         return QFormLayout(page)
 
-    def build_camera_tab(self, tabs):
-        form = self.tab(tabs, "Camera")
-        self.phone, refresh = QComboBox(), QPushButton("Refresh")
+    def build_camera_section(self, sections):
+        form = self.section(sections, "Camera")
         self.camera, self.mode = QComboBox(), QComboBox()
         self.zoom = QDoubleSpinBox(minimum=1.0, singleStep=0.5, decimals=1, suffix="x")
-        self.torch = QCheckBox("Torch")
-        phones = QHBoxLayout()
-        phones.addWidget(self.phone, 1)
-        phones.addWidget(refresh)
-        form.addRow("Phone", phones)
         form.addRow("Camera", self.camera)
         form.addRow("Resolution", self.mode)
         form.addRow("Zoom", self.zoom)
-        form.addRow("", self.torch)
-        return refresh
 
-    def build_focus_tab(self, tabs):
-        form = self.tab(tabs, "Focus && exposure")
-        self.hint = QLabel(wordWrap=True)
+    def build_focus_section(self, sections):
+        form = self.section(sections, "Focus")
         self.focus = QComboBox()
         self.distance = QSlider(Qt.Orientation.Horizontal, maximum=SLIDER)
+        form.addRow("Focus", self.focus)
+        form.addRow("Distance (far to near)", self.distance)
+
+    def build_exposure_section(self, sections):
+        form = self.section(sections, "Exposure")
         self.manual_exposure = QCheckBox("Manual exposure")
         self.shutter, self.iso = QComboBox(), QSpinBox(singleStep=50)
         self.ev = QDoubleSpinBox(decimals=2, suffix=" EV")
         self.ae_lock = QCheckBox("Lock exposure")
         self.choices = {key: QComboBox() for key in controls.CHOICES}
-        form.addRow(self.hint)
-        form.addRow("Focus", self.focus)
-        form.addRow("Distance (far to near)", self.distance)
         form.addRow("", self.manual_exposure)
         form.addRow("Shutter", self.shutter)
         form.addRow("ISO", self.iso)
@@ -125,8 +211,8 @@ class Window(QWidget):
         form.addRow("", self.ae_lock)
         form.addRow(controls.CHOICES["antibanding"][0], self.choices["antibanding"])
 
-    def build_image_tab(self, tabs):
-        form = self.tab(tabs, "Color && image")
+    def build_image_section(self, sections):
+        form = self.section(sections, "Color && image")
         self.awb = QComboBox()
         low, high = controls.GAINS
         self.red_gain = QDoubleSpinBox(minimum=low, maximum=high, singleStep=0.05)
@@ -140,8 +226,8 @@ class Window(QWidget):
             if key != "antibanding":
                 form.addRow(title, self.choices[key])
 
-    def build_output_tab(self, tabs):
-        form = self.tab(tabs, "Output")
+    def build_output_section(self, sections):
+        form = self.section(sections, "Output")
         self.flip_h, self.flip_v = QCheckBox("Mirror"), QCheckBox("Upside down")
         self.rotation, self.output, self.device = QComboBox(), QComboBox(), QComboBox()
         for angle in ROTATIONS:
@@ -172,7 +258,7 @@ class Window(QWidget):
                 kind = "zoom"
             if isinstance(widget, QComboBox):
                 signal = widget.currentIndexChanged
-            elif isinstance(widget, QCheckBox):
+            elif isinstance(widget, QAbstractButton):
                 signal = widget.toggled
             else:
                 signal = widget.valueChanged
@@ -217,7 +303,9 @@ class Window(QWidget):
         self.rotation.setCurrentIndex(self.rotation.findData(settings["rotation"]))
         self.output.setCurrentText(settings["output"])
         self.show_preview.setChecked(settings["preview"])
-        self.preview.setVisible(settings["preview"])
+        if not settings["preview"]:
+            self.preview.clear()
+        self.show_state()
         for widget in widgets:
             widget.blockSignals(False)
 
@@ -389,8 +477,8 @@ class Window(QWidget):
     def stream(self):
         camera, mode = self.current()
         options = server.stream_options(camera.id, mode, self.settings["zoom"], self.settings["torch"])
-        self.busy("Starting camera...")
         self.online, self.sent, self.notice = False, {}, ""
+        self.busy("Starting camera...")
         try:
             self.session.start(self.phone.currentData(), self.version, options, self.pipeline())
         except ERRORS as error:
@@ -403,6 +491,7 @@ class Window(QWidget):
         self.active = self.online = False
         self.session.stop()
         self.power.setText("Start")
+        self.show_state()
 
     def pipeline(self):
         settings = self.settings
@@ -470,6 +559,7 @@ class Window(QWidget):
         if point is None:
             return
         self.point, settings["focus"] = point, "tap"
+        self.preview.mark_at(x, y)
         self.sent.pop(protocol.FOCUS_POINT, None)  # the same spot again must start a new focus scan
         self.fill_controls()
         self.save()
@@ -478,7 +568,7 @@ class Window(QWidget):
     def toggle(self):
         if self.active:
             self.stop()
-            self.status.setText("Stopped.")
+            self.stopped("Stopped.")
         else:
             self.asked(self.start if self.phone.currentData() else self.refresh)
 
@@ -493,6 +583,7 @@ class Window(QWidget):
         self.counted = self.session.frames
         self.status.setText(self.live_text())
         self.online = True
+        self.show_state()
         self.push()
 
     def live_text(self, rate=None):
@@ -511,6 +602,8 @@ class Window(QWidget):
         rate, self.counted = self.session.frames - self.counted, self.session.frames
         if self.session.running and self.status.text().startswith("Live"):
             self.status.setText(self.live_text(rate))
+        if self.online:
+            self.preview.badge = f"{self.settings['output'].replace('x', '×')}  ·  {rate} fps"
         if self.online and time.monotonic() - self.live_since > STEADY:
             self.tries, self.lost = 0, False
 
@@ -518,11 +611,39 @@ class Window(QWidget):
         self.active = True
         self.power.setText("Stop")
         self.status.setText(message)
+        self.show_state()
 
     def stopped(self, message):
         self.active = self.online = self.lost = False
         self.power.setText("Start")
         self.status.setText(message)
+        self.show_state()
+
+    def show_state(self):
+        """The colored label in the top bar, the Start button and the text where the picture goes."""
+        if self.online:
+            state, label = "live", "● LIVE"
+        elif self.active:
+            state, label = "busy", "RECONNECTING" if self.lost else "CONNECTING"
+        else:
+            state, label = "idle", "OFF"
+        self.pill.setText(label)
+        theme.restyle(self.pill, state=state)
+        theme.restyle(self.power, active=self.active)
+        if not self.active:
+            self.preview.clear()
+        elif not self.online:
+            self.preview.badge = ""
+        if not self.settings["preview"]:
+            message = "The preview is off. The virtual camera still gets the picture."
+        elif self.online:
+            message = "Waiting for the picture..."
+        elif self.active or self.status.text() not in ("", "Stopped."):
+            message = self.status.text()  # the reason, such as a missing phone or virtual camera
+        else:
+            message = "Press Start to turn on the camera."
+        self.preview.message = message
+        self.preview.update()
 
     def died(self, message, reconnect):
         """The session ended by itself. Only a stream that was live is brought back."""
@@ -549,8 +670,10 @@ class Window(QWidget):
         self.retry_timer.start(1000 * min(self.tries, 5))
 
     def show_frame(self, data):
+        if not self.settings["preview"]:  # frames still come from the old ffmpeg until it is replaced
+            return
         image = QImage(data, *PREVIEW, PREVIEW[0] * 3, QImage.Format.Format_RGB888)
-        self.preview.setPixmap(QPixmap.fromImage(image))
+        self.preview.set_picture(QPixmap.fromImage(image))
 
     def closeEvent(self, event):
         self.timer.stop()
@@ -564,3 +687,19 @@ def refill(combo, items, selected):
     for text, value in items:
         combo.addItem(text, value)
     combo.setCurrentIndex(max(combo.findData(selected), 0 if items else -1))
+
+
+def strip(name, layout, *items):
+    """A panel the style sheet can color by `name`: widgets, spacings in pixels and None for a stretch."""
+    panel = QWidget(objectName=name)
+    panel.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+    panel.setLayout(layout)
+    layout.setContentsMargins(12, 8, 12, 8)
+    for item in items:
+        if item is None:
+            layout.addStretch()
+        elif isinstance(item, int):
+            layout.addSpacing(item)
+        else:
+            layout.addWidget(item)
+    return panel
